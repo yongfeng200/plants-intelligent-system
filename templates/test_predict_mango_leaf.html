@@ -617,13 +617,9 @@
             image.onload = function () { PlantUI.resizeChart(document.getElementById('main1')); };
             PlantUI.showImage(image);
 
-            var title = '预测结果：<span style="color:#e0447a;font-weight:800;">' +
+            document.getElementById('predict_class').innerHTML =
+                '预测结果：<span style="color:#e0447a;font-weight:800;">' +
                 PlantUI.escapeHtml(data.predict) + '</span>';
-            if (data.predict_en) {
-                title += ' <span style="font-size:.72em;color:#8a94a6;">(' +
-                    PlantUI.escapeHtml(data.predict_en) + ')</span>';
-            }
-            document.getElementById('predict_class').innerHTML = title;
 
             imgReport(data);
             treatmentAdvice(data);
@@ -632,8 +628,7 @@
             var topIndex = data.pred_pros.indexOf(Math.max.apply(null, data.pred_pros));
             PlantUI.probabilityChart(document.getElementById('main1'), {
                 title: '模型预测不同病害的概率分布',
-                labels: data.disease_labels,
-                labelsEn: data.disease_labels_en,
+                labels: data.disease_labels_en || data.disease_labels,
                 values: values,
                 topIndex: topIndex,
                 rotate: 32
@@ -653,9 +648,8 @@
         var html = "<div class='info-box' style='border-left-color:#f093fb;'>";
         html += "<h5><i class='bi bi-file-earmark-text-fill'></i> 病害信息报告</h5>";
         html += "<p><strong>图片名称：</strong>" + PlantUI.escapeHtml((data.upload_image || '').split('/').pop()) + "</p>";
-        html += "<p><strong>诊断结果：</strong>" + PlantUI.escapeHtml(data.predict) +
-            (data.predict_en ? " <span style='color:#8a94a6'>(" + PlantUI.escapeHtml(data.predict_en) + ")</span>" : "") + "</p>";
-        html += "<p><strong>置信度：</strong>" + confidence + "%</p>";
+        html += "<p><strong>诊断结果：</strong>" + PlantUI.escapeHtml(data.predict) + "</p>";
+        html += "<p><strong>准确率：</strong>" + confidence + "%</p>";
         html += "<p><strong>病害描述：</strong></p><p>" + PlantUI.escapeHtml(data.description) + "</p>";
         html += "</div>";
         document.getElementById('report').innerHTML = html;

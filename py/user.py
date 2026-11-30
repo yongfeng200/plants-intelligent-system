@@ -225,8 +225,13 @@ def _normalise_record(row):
     return item
 
 
-def query_user_uploads(user_name, page=1, per_page=9, model_type=None, disease_class=None):
-    """分页 + 筛选查询用户记录，返回 (rows, total)。"""
+def query_user_uploads(user_name, page=1, per_page=9, model_type=None,
+                       disease_class=None, start_date=None, end_date=None):
+    """分页 + 筛选查询用户记录，返回 (rows, total)。
+
+    start_date / end_date 是本地日期（YYYY-MM-DD），created_at 按 UTC 存，
+    这里统一用 date(created_at, 'localtime') 换算成用户看到的日期再比较。
+    """
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -234,11 +239,19 @@ def query_user_uploads(user_name, page=1, per_page=9, model_type=None, disease_c
         where = ['user_name = ?']
         params = [user_name]
         if model_type:
-            where.append('model_type = ?')
-            params.append(model_type)
+            # 库里是「叶片病灶分割 + 物种/疾病识别」这种带 + 和空格的串，
+            # URL 里 + 可能被还原成空格，这里去掉空格和 + 再比，避免筛选结果莫名变 0。
+            where.append("REPLACE(REPLACE(model_type, ' ', ''), '+', '') = ?")
+            params.append(model_type.replace(' ', '').replace('+', ''))
         if disease_class:
             where.append('disease_class LIKE ?')
             params.append(f'%{disease_class}%')
+        if start_date:
+            where.append("date(created_at, 'localtime') >= date(?)")
+            params.append(start_date)
+        if end_date:
+            where.append("date(created_at, 'localtime') <= date(?)")
+            params.append(end_date)
 
         where_sql = ' AND '.join(where)
         cursor.execute(f'SELECT COUNT(*) AS total FROM user_uploads WHERE {where_sql}', params)

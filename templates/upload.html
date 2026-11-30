@@ -193,6 +193,53 @@
             box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
         }
 
+        /* 日期框：显示固定 YYYY-MM-DD，日历按钮拉起原生选择器，避免浏览器自带的“yyyy/mm/日”占位符 */
+        .date-field {
+            position: relative;
+            display: flex;
+            align-items: center;
+        }
+
+        .date-field input {
+            padding-right: 42px;
+            background: #fff;
+        }
+
+        .date-btn {
+            position: absolute;
+            right: 6px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 30px;
+            height: 30px;
+            border: none;
+            background: transparent;
+            color: #8a94a6;
+            font-size: 1rem;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 8px;
+        }
+
+        .date-btn:hover {
+            color: var(--primary-color);
+            background: rgba(102, 126, 234, 0.1);
+        }
+
+        .filter-item input.date-native {
+            position: absolute;
+            right: 6px;
+            bottom: 0;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            border: 0;
+            opacity: 0;
+            pointer-events: none;
+        }
+
         .btn-filter {
             background: linear-gradient(135deg, var(--primary-color), var(--secondary-color));
             color: white;
@@ -557,7 +604,7 @@
                 <div class="stat-icon">
                     <i class="bi bi-graph-up"></i>
                 </div>
-                <div class="stat-value">95%</div>
+                <div class="stat-value" id="avgAccuracy">—</div>
                 <div class="stat-label">平均准确率</div>
             </div>
         </div>
@@ -573,10 +620,6 @@
                     <label>模型类型</label>
                     <select id="modelType">
                         <option value="">全部模型</option>
-                        <option value="grape_disease">葡萄病害</option>
-                        <option value="mango_leaf_disease">芒果叶片病害</option>
-                        <option value="mango">芒果品种</option>
-                        <option value="plants">通用植物病害</option>
                     </select>
                 </div>
                 <div class="filter-item">
@@ -587,11 +630,23 @@
                 </div>
                 <div class="filter-item">
                     <label>开始日期</label>
-                    <input type="date" id="startDate">
+                    <div class="date-field">
+                        <input type="text" id="startDate" placeholder="2026-11-30" autocomplete="off">
+                        <button type="button" class="date-btn" data-for="startDate" title="选择开始日期">
+                            <i class="bi bi-calendar3"></i>
+                        </button>
+                        <input type="date" id="startDatePicker" class="date-native" tabindex="-1" aria-hidden="true">
+                    </div>
                 </div>
                 <div class="filter-item">
                     <label>结束日期</label>
-                    <input type="date" id="endDate">
+                    <div class="date-field">
+                        <input type="text" id="endDate" placeholder="2026-11-30" autocomplete="off">
+                        <button type="button" class="date-btn" data-for="endDate" title="选择结束日期">
+                            <i class="bi bi-calendar3"></i>
+                        </button>
+                        <input type="date" id="endDatePicker" class="date-native" tabindex="-1" aria-hidden="true">
+                    </div>
                 </div>
             </div>
             <div style="margin-top: 20px;">
@@ -639,6 +694,8 @@
                     per_page: perPage,
                     model_type: modelType,
                     disease_class: diseaseClass,
+                    start_date: normalizeDate($('#startDate').val()),
+                    end_date: normalizeDate($('#endDate').val()),
                     limit: perPage
                 },
                 success: function(data) {
@@ -782,6 +839,7 @@
                 '芒果叶片病害': 'type-mango-leaf',
                 '芒果叶片病害（诊断）': 'type-mango-leaf',
                 '叶片病害分割+多物种识别': 'type-mango-leaf',
+                '叶片病灶分割 + 物种/疾病识别': 'type-mango-leaf',
                 '芒果品种': 'type-mango',
                 '植物病害': 'type-plants',
                 // 兼容旧的英文格式
@@ -801,7 +859,8 @@
                 '葡萄实例分割': '葡萄分割',
                 '芒果叶片病害': '芒果叶片',
                 '芒果叶片病害（诊断）': '叶片诊断',
-                '叶片病害分割+多物种识别': '叶片分割',
+                '叶片病害分割+多物种识别': '叶片识别',
+                '叶片病灶分割 + 物种/疾病识别': '叶片识别',
                 '芒果品种': '芒果品种',
                 '植物病害': '植物病害',
                 // 兼容旧的英文格式
@@ -895,8 +954,121 @@
             });
         }
 
+        // 日期输入统一成 YYYY-MM-DD（允许 2026/11/30、2026.11.30、20261130）
+        function normalizeDate(value) {
+            const text = String(value || '').trim();
+            if (!text) return '';
+            const match = text.match(/^(\d{4})[-/.]?(\d{1,2})[-/.]?(\d{1,2})$/);
+            if (!match) return '';
+            const month = Number(match[2]);
+            const day = Number(match[3]);
+            if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+            return match[1] + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+        }
+
+        // 日历按钮拉起原生选择器，选中后把 YYYY-MM-DD 写回文本框
+        function bindDatePickers() {
+            document.querySelectorAll('.date-btn').forEach(function (button) {
+                const targetId = button.getAttribute('data-for');
+                const text = document.getElementById(targetId);
+                const picker = document.getElementById(targetId + 'Picker');
+                if (!text || !picker) return;
+
+                picker.addEventListener('change', function () {
+                    text.value = picker.value || '';
+                });
+
+                button.addEventListener('click', function () {
+                    picker.value = normalizeDate(text.value);
+                    if (typeof picker.showPicker === 'function') {
+                        try {
+                            picker.showPicker();
+                            return;
+                        } catch (error) {
+                            // 浏览器不支持或缺少用户手势时，退回聚焦
+                        }
+                    }
+                    picker.focus();
+                    picker.click();
+                });
+            });
+
+            ['#startDate', '#endDate'].forEach(function (selector) {
+                $(selector).on('blur', function () {
+                    const normalized = normalizeDate(this.value);
+                    if (normalized) this.value = normalized;
+                });
+            });
+        }
+
+        // 模型类型 / 识别结果 按五个推理页面的类别生成，选了模型类型就只列它自己的类别
+        let filterModels = [];
+
+        function loadFilterOptions() {
+            $.get('/api/upload_filter_options', function (response) {
+                if (!response || !response.success) return;
+                filterModels = response.models || [];
+                filterModels.forEach(function (model) {
+                    $('<option>').val(model.value).text(model.label).appendTo('#modelType');
+                });
+                refreshResultOptions();
+                $('#modelCount').text(filterModels.length);
+            });
+        }
+
+        function currentModelClasses() {
+            const selected = $('#modelType').val();
+            if (!selected) {
+                const merged = [];
+                filterModels.forEach(function (model) {
+                    (model.classes || []).forEach(function (name) {
+                        if (merged.indexOf(name) === -1) merged.push(name);
+                    });
+                });
+                return merged;
+            }
+            const matched = filterModels.filter(function (model) {
+                return model.value === selected;
+            })[0];
+            return matched ? (matched.classes || []) : [];
+        }
+
+        function refreshResultOptions() {
+            const $result = $('#diseaseClass');
+            $result.empty().append('<option value="">全部结果</option>');
+            currentModelClasses().forEach(function (name) {
+                $('<option>').val(name).text(name).appendTo($result);
+            });
+        }
+
+        // 顶部卡片里的今日识别 / 平均准确率取真实统计
+        function loadSummary() {
+            $.get('/api/statistics', function (data) {
+                if (!data || !data.success) return;
+                if (data.today_count != null) {
+                    $('#todayCount').text(data.today_count);
+                }
+                const average = Number(data.avg_confidence || 0);
+                $('#avgAccuracy').text(average > 0 ? average.toFixed(1) + '%' : '—');
+            });
+        }
+
         // 应用筛选
         function applyFilter() {
+            const start = normalizeDate($('#startDate').val());
+            const end = normalizeDate($('#endDate').val());
+            if (String($('#startDate').val() || '').trim() && !start) {
+                alert('开始日期格式不对，请用 2026-11-30 这种写法');
+                return;
+            }
+            if (String($('#endDate').val() || '').trim() && !end) {
+                alert('结束日期格式不对，请用 2026-11-30 这种写法');
+                return;
+            }
+            if (start && end && start > end) {
+                alert('结束日期不能早于开始日期');
+                return;
+            }
             loadRecords(1);
         }
 
@@ -904,13 +1076,20 @@
         function resetFilter() {
             $('#modelType').val('');
             $('#diseaseClass').val('');
+            refreshResultOptions();
             $('#startDate').val('');
             $('#endDate').val('');
+            $('#startDatePicker').val('');
+            $('#endDatePicker').val('');
             loadRecords(1);
         }
 
         // 页面加载时
         $(document).ready(function() {
+            bindDatePickers();
+            $('#modelType').on('change', refreshResultOptions);
+            loadFilterOptions();
+            loadSummary();
             loadRecords(1);
         });
     </script>

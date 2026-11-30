@@ -118,7 +118,6 @@
             font-size: .8rem; font-weight: 700; margin-right: .7rem; flex: 0 0 1.6rem;
         }
         .pair-row .p-name { font-weight: 700; color: #374151; }
-        .pair-row .p-en { color: #9aa3b2; font-size: .8rem; margin-left: .35rem; }
         .pair-row .p-val { font-weight: 800; color: #4c5bd4; }
         .footer { text-align: center; color: rgba(255,255,255,.8); padding: 1.2rem 0; }
         .alert-slot { margin-bottom: 1rem; }
@@ -311,13 +310,11 @@
             return;
         }
         box.innerHTML = pairs.map(function (item, index) {
-            var en = item.disease && item.disease !== item.disease_cn
-                ? '<span class="p-en">' + PlantUI.escapeHtml(item.disease) + '</span>' : '';
             return '<div class="pair-row">' +
                 '<div class="d-flex align-items-center">' +
                     '<span class="rank">' + (index + 1) + '</span>' +
                     '<span class="p-name">' + PlantUI.escapeHtml(item.species_cn || item.species) +
-                    ' · ' + PlantUI.escapeHtml(item.disease_cn || item.disease) + '</span>' + en +
+                    ' · ' + PlantUI.escapeHtml(item.disease_cn || item.disease) + '</span>' +
                 '</div>' +
                 '<span class="p-val">' + Number(item.probability || 0).toFixed(1) + '%</span>' +
                 '</div>';
@@ -367,8 +364,7 @@
             var speciesValues = data.species_probs || [];
             PlantUI.probabilityChart(document.getElementById('species-chart'), {
                 title: '叶片物种概率',
-                labels: data.species_labels || [],
-                labelsEn: data.species_labels_raw || [],
+                labels: data.species_labels_raw || data.species_labels || [],
                 values: speciesValues,
                 topIndex: speciesValues.indexOf(Math.max.apply(null, speciesValues)),
                 rotate: 0
@@ -377,8 +373,7 @@
             var diseaseValues = data.disease_probs || [];
             PlantUI.probabilityChart(document.getElementById('disease-chart'), {
                 title: '病害类型概率',
-                labels: data.disease_labels_cn || data.disease_labels || [],
-                labelsEn: data.disease_labels || [],
+                labels: data.disease_labels || [],
                 values: diseaseValues,
                 topIndex: diseaseValues.indexOf(Math.max.apply(null, diseaseValues)),
                 rotate: 35

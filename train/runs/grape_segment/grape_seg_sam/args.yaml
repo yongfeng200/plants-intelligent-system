@@ -4,14 +4,14 @@ model: yolov8m-seg.pt
 data: D:\WorkSpace2\plants-intelligent-system\Grape Detection Segment\yolo_seg_dataset\data.yaml
 epochs: 150
 time: null
-patience: 30
-batch: 8
+patience: 25
+batch: 4
 imgsz: 640
 save: true
 save_period: -1
 cache: false
 device: '0'
-workers: 8
+workers: 2
 project: D:\WorkSpace2\plants-intelligent-system\train\runs\grape_segment
 name: grape_seg_sam
 exist_ok: true
@@ -19,7 +19,7 @@ pretrained: true
 cls_remap: true
 optimizer: AdamW
 verbose: true
-seed: 0
+seed: 42
 deterministic: true
 single_cls: false
 rect: false
@@ -104,9 +104,9 @@ flipud: 0.0
 fliplr: 0.5
 bgr: 0.0
 mosaic: 1.0
-mixup: 0.1
+mixup: 0.0
 cutmix: 0.0
-copy_paste: 0.3
+copy_paste: 0.2
 copy_paste_mode: flip
 auto_augment: randaugment
 erasing: 0.4

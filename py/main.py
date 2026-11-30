@@ -216,9 +216,6 @@ def _ensure_models_preloaded():
 
 def _leaf_model_entry():
     """把「叶片病灶分割 + 物种/疾病识别」包装成一条 registry 记录。
-
-    它不走 model_registry（两条网络 + 一套预处理），但状态页和顶部徽章都应该算上它，
-    否则会出现「仪表板写 6 个模型、徽章写 4/4」这种自相矛盾。
     """
     leaf = _leaf_stats()
     if not leaf:
@@ -408,6 +405,75 @@ def _safe_project_path(image_path: str):
     return None
 
 
+def _parse_date_arg(value):
+    """把前端传来的日期（YYYY-MM-DD 或 YYYY/MM/DD）规范成 YYYY-MM-DD，非法就丢弃。"""
+    text = (value or "").strip().replace("/", "-")
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        return None
+
+
+# 与 models/leaf_disease_classify_model.pth 里的 species_to_diseases 一致（12 个合法组合）
+LEAF_VALID_PAIRS = [
+    ("Corn", "Gray leaf spot"),
+    ("Corn", "Leaf blight"),
+    ("Corn", "Rust"),
+    ("Grape", "Black rot"),
+    ("Potato", "Early blight"),
+    ("Potato", "Late blight"),
+    ("Squash", "Powdery mildew"),
+    ("Tomato", "Bacterial spot"),
+    ("Tomato", "Early blight"),
+    ("Tomato", "Late blight"),
+    ("Tomato", "Leaf mold"),
+    ("Tomato", "Septoria leaf spot"),
+]
+
+
+def _leaf_record_classes():
+    """叶片识别的类别按「物种 - 病害」拼成中文，和入库、结果页保持一致。"""
+    try:
+        from leaf_disease_knowledge import DISEASE_CN
+        from leaf_disease_models import SPECIES_CN
+    except Exception:  # noqa: BLE001 - 模块缺失时退回英文，别让页面崩
+        return [f"{species} - {disease}" for species, disease in LEAF_VALID_PAIRS]
+    return [
+        f"{SPECIES_CN.get(species, species)} - {DISEASE_CN.get(disease, disease)}"
+        for species, disease in LEAF_VALID_PAIRS
+    ]
+
+
+def _record_filter_models():
+    """按五个推理页面的类别生成“我的记录”筛选项。
+
+    类别名跟预测结果页展示的中文名一致，记录入库时写的也是这套名字，
+    所以筛选项和记录能对上。
+    """
+    definitions = [
+        ("grape_disease", "葡萄病害"),
+        ("grape_segment", "葡萄分割"),
+        ("mango_leaf", "芒果叶片"),
+        ("mango_variety", "芒果品种"),
+    ]
+    models = []
+    for key, label in definitions:
+        task = TASKS[key]
+        models.append({
+            "value": task["model_type"],
+            "label": label,
+            "classes": [item["cn"] for item in task["classes"]],
+        })
+    models.append({
+        "value": "叶片病灶分割 + 物种/疾病识别",
+        "label": "叶片识别",
+        "classes": _leaf_record_classes(),
+    })
+    return models
+
+
 @app.route("/api/user_uploads", methods=["GET"])
 def api_user_uploads():
     """获取用户上传记录（支持筛选与分页）。"""
@@ -421,6 +487,10 @@ def api_user_uploads():
     per_page = min(max(1, per_page or 9), 60)
     model_type = (request.args.get("model_type") or "").strip()
     disease_class = (request.args.get("disease_class") or "").strip()
+    start_date = _parse_date_arg(request.args.get("start_date"))
+    end_date = _parse_date_arg(request.args.get("end_date"))
+    if start_date and end_date and start_date > end_date:
+        start_date, end_date = end_date, start_date
 
     rows, total = query_user_uploads(
         session["login_name"],
@@ -428,6 +498,8 @@ def api_user_uploads():
         per_page=per_page,
         model_type=model_type or None,
         disease_class=disease_class or None,
+        start_date=start_date,
+        end_date=end_date,
     )
 
     data = []
@@ -446,6 +518,14 @@ def api_user_uploads():
         "per_page": per_page,
         "pages": pages,
     })
+
+
+@app.route("/api/upload_filter_options", methods=["GET"])
+def api_upload_filter_options():
+    """给“我的记录”页筛选项提供模型类型和对应的类别名。"""
+    if "login_name" not in session:
+        return jsonify({"error": "未登录"}), 401
+    return jsonify({"success": True, "models": _record_filter_models()})
 
 
 @app.route("/api/delete_record/<int:record_id>", methods=["DELETE"])
@@ -735,9 +815,6 @@ def _print_banner():
     print("  葡萄果实分割  /grape_segment/test_predict_grape_segment")
     print("  叶片分割+识别 /leaf_disease/test_predict")
     print("  模型状态      /model_status")
-    print("=" * 72)
-    print("测试账户: admin/admin123, test/test123")
-    print("=" * 72)
 
 
 if __name__ == "__main__":

@@ -551,7 +551,7 @@ class OODGuard:
                 reasons.append(f"模型对哪一类都没把握（最高概率 {pmax * 100:.1f}%，熵 {score['entropy']:.2f}）")
             elif pmax < 0.75 or score["entropy"] > 0.75:
                 status = STATUS_SUSPICIOUS
-                reasons.append(f"置信度偏低（最高概率 {pmax * 100:.1f}%）")
+                reasons.append(f"模型对最可能的类别也只有 {pmax * 100:.1f}% 的把握")
             message = (
                 f"这张图片可能不是本模型能识别的{subject}样本。"
                 if status != STATUS_OK else ""
