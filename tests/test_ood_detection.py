@@ -290,6 +290,85 @@ def test_success_fields_marks_suspicious_with_warning():
 
 
 # ---------------------------------------------------------------------------
+# 图像先验层
+# ---------------------------------------------------------------------------
+
+def _profile_with_prior(seed: int = 0):
+    features, labels, centers, rng = _make_data(seed)
+    logits = _logits(features, centers)
+    probs = _probs(logits)
+    stats = rng.normal(0.5, 0.2, size=(len(features), len(ood.IMAGE_STAT_KEYS)))
+    profile = ood.fit_profile("mango_leaf", features, logits, probs, labels,
+                              pca_dim=6, image_stats=stats)
+    return profile, stats, centers
+
+
+def test_image_prior_bounds_are_fitted():
+    profile, stats, _ = _profile_with_prior()
+    assert profile.stat_lo is not None
+    assert profile.stat_hi is not None
+    assert profile.stat_lo.shape == profile.stat_hi.shape == (len(ood.IMAGE_STAT_KEYS),)
+    assert (profile.stat_hi >= profile.stat_lo).all()
+
+
+def test_image_prior_rejects_mostly_out_of_range_image():
+    """整图统计量大面积越界：即使特征像本模型样本，也必须拒绝。"""
+    profile, stats, centers = _profile_with_prior()
+    guard = ood.OODGuard("mango_leaf", profile)
+
+    sample = centers[0]
+    logits = _logits(sample[None, :], centers)
+    far_stats = stats.mean(axis=0) + 50.0
+    result = guard.evaluate(sample, logits[0], _probs(logits)[0], image_stats=far_stats)
+
+    assert result["status"] == ood.STATUS_REJECTED, result
+    assert result["score"] is None
+    assert result["reasons"]
+
+
+def test_image_prior_tolerates_single_violation():
+    """只有一项越界属于正常波动，不能拒绝。"""
+    profile, stats, centers = _profile_with_prior()
+    guard = ood.OODGuard("mango_leaf", profile)
+
+    sample = centers[0]
+    logits = _logits(sample[None, :], centers)
+    stats_row = stats.mean(axis=0).copy()
+    stats_row[0] = profile.stat_hi[0] + 10.0
+    result = guard.evaluate(sample, logits[0], _probs(logits)[0], image_stats=stats_row)
+
+    assert result["status"] != ood.STATUS_REJECTED, result
+
+
+def test_image_prior_survives_save_and_load():
+    profile, _, _ = _profile_with_prior()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "mango_leaf.npz"
+        ood.save_profile(profile, path)
+        loaded = ood.load_profile("mango_leaf", path)
+
+    assert loaded is not None
+    assert loaded.stat_lo is not None
+    assert np.allclose(loaded.stat_lo, profile.stat_lo)
+    assert np.allclose(loaded.stat_hi, profile.stat_hi)
+
+
+def test_profile_without_prior_skips_that_layer():
+    """没有图像先验边界时，判定不能因为缺这一层而崩或误拒。"""
+    profile, _, centers = _profile_with_prior()
+    profile.stat_lo = None
+    profile.stat_hi = None
+    guard = ood.OODGuard("mango_leaf", profile)
+
+    sample = centers[0]
+    logits = _logits(sample[None, :], centers)
+    weird = np.zeros(len(ood.IMAGE_STAT_KEYS)) + 999.0
+    result = guard.evaluate(sample, logits[0], _probs(logits)[0], image_stats=weird)
+
+    assert result["status"] == ood.STATUS_OK, result
+
+
+# ---------------------------------------------------------------------------
 # 运行器
 # ---------------------------------------------------------------------------
 

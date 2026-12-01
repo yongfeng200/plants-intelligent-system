@@ -210,7 +210,8 @@ def extract_features(task: str, paths: Sequence[Path], batch_size: int = 16):
 
 def evaluate_profile(guard: ood.OODGuard, features, logits, probs,
                      labels: Optional[Sequence[str]] = None,
-                     class_names: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+                     class_names: Optional[Sequence[str]] = None,
+                     image_stats=None) -> Dict[str, Any]:
     """在给定样本上统计 拒绝 / 疑似 比例，顺带算一次 top-1 准确率。"""
     statuses: List[str] = []
     correct = 0
@@ -220,7 +221,8 @@ def evaluate_profile(guard: ood.OODGuard, features, logits, probs,
     # 类名和模型输出头对不上时（例如叶片管线的文件夹名 vs 物种头）不算准确率
     comparable = labels is not None and len(index_of) == probs.shape[1]
     for i in range(features.shape[0]):
-        result = guard.evaluate(features[i], logits[i], probs[i])
+        row = None if image_stats is None else image_stats[i]
+        result = guard.evaluate(features[i], logits[i], probs[i], image_stats=row)
         statuses.append(result["status"])
         if comparable and labels[i] in index_of:
             labeled += 1
@@ -259,6 +261,9 @@ def calibrate(task: str, limit: Optional[int], batch_size: int, pca_dim: int) ->
     features, logits, probs = extract_features(task, paths, batch_size=batch_size)
     print(f"  特征维度: {features.shape[1]}，PCA 降到 {min(pca_dim, features.shape[0] - 1, features.shape[1])}")
 
+    # 图像先验层：整图统计量，用来挡「纯色背景特写 / 插画 / 截图」这类特征距离挡不住的图
+    stat_matrix = _collect_image_stats(paths, features.shape[0])
+
     # 留出集只用来定阈值：不同数据集的留出集难易差别很大，两边都看才不会某一侧成批误拒
     holdout_root = PROJECT_ROOT / config["root"] / config["holdout"]
     holdout = None
@@ -266,18 +271,29 @@ def calibrate(task: str, limit: Optional[int], batch_size: int, pca_dim: int) ->
         hold_paths, hold_labels = collect_images(holdout_root, limit)
         if len(hold_paths) >= ood.MIN_SAMPLES:
             hf, hl, hp = extract_features(task, hold_paths, batch_size=batch_size)
-            holdout = (hf, hl, hp, hold_labels)
+            hold_stats = _collect_image_stats(hold_paths, hf.shape[0])
+            holdout = (hf, hl, hp, hold_labels, hold_stats)
             print(f"  留出集: {len(hold_paths)} 张（只参与定阈值与验证）")
 
     profile = ood.fit_profile(
         task, features, logits, probs, labels, pca_dim=pca_dim,
         holdout_features=holdout[0] if holdout else None,
+        image_stats=stat_matrix,
+        holdout_image_stats=holdout[4] if holdout else None,
     )
     path = ood.save_profile(profile)
     print(f"  已保存: {path}")
     print(
         f"  阈值: maha_reject={profile.maha_reject:.2f}  maha_warn={profile.maha_warn:.2f}"
     )
+    if profile.stat_lo is not None:
+        span = ", ".join(
+            f"{key}[{lo:.2f},{hi:.2f}]"
+            for key, lo, hi in zip(ood.IMAGE_STAT_KEYS, profile.stat_lo, profile.stat_hi)
+        )
+        print(f"  图像先验边界: {span}")
+    else:
+        print("  图像先验边界: 未生成（统计量不足）")
     print(
         f"  参考值: maha99={profile.ref_maha:.2f}  energy99={profile.ref_energy:.2f}  "
         f"pmax01={profile.ref_pmax * 100:.1f}%"
@@ -285,7 +301,8 @@ def calibrate(task: str, limit: Optional[int], batch_size: int, pca_dim: int) ->
 
     # 拟合集自检（应当没有拒绝）
     guard = ood.OODGuard(task, profile)
-    stats = evaluate_profile(guard, features, logits, probs, labels, profile.classes)
+    stats = evaluate_profile(guard, features, logits, probs, labels, profile.classes,
+                             image_stats=stat_matrix)
     print(
         f"  拟合集: 拒绝 {stats['rejected']}/{stats['total']}，疑似 {stats['suspicious']}，"
         f"top-1 {('%.2f%%' % (stats['accuracy'] * 100)) if stats['accuracy'] else '—'}"
@@ -293,14 +310,25 @@ def calibrate(task: str, limit: Optional[int], batch_size: int, pca_dim: int) ->
 
     # 留出集验证：没参与拟合的同类数据
     if holdout:
-        hf, hl, hp, hold_labels = holdout
-        hold = evaluate_profile(guard, hf, hl, hp, hold_labels, profile.classes)
+        hf, hl, hp, hold_labels, hold_stats = holdout
+        hold = evaluate_profile(guard, hf, hl, hp, hold_labels, profile.classes,
+                                image_stats=hold_stats)
         print(
             f"  留出集({holdout_root.name}): 误拒率 {hold['reject_rate'] * 100:.2f}%  "
             f"疑似率 {hold['suspicious_rate'] * 100:.2f}%  "
             f"top-1 {('%.2f%%' % (hold['accuracy'] * 100)) if hold['accuracy'] else '—'}"
         )
     return profile
+
+
+def _collect_image_stats(paths: Sequence[Path], expected: int):
+    """算整图统计量；数量对不上就放弃这一层，避免和特征行错位。"""
+    rows = [ood.image_stats_from_path(p) for p in paths]
+    rows = [row for row in rows if row is not None]
+    if len(rows) != expected:
+        print(f"  [warn] 图像统计量 {len(rows)} 条与特征 {expected} 条不对应，跳过图像先验层")
+        return None
+    return np.stack(rows)
 
 
 def cross_check(tasks: Sequence[str], limit: int = 20) -> None:

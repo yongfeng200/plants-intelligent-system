@@ -34,7 +34,16 @@ MIN_CONTRAST = 6.0       # 灰度标准差，低于它认为接近纯色
 MIN_SHARPNESS = 6.0      # 拉普拉斯方差，低于它认为严重模糊（只提示，不拒绝）
 MIN_SAMPLES = 20         # 校准至少需要这么多张，否则统计量不可信
 
-PROFILE_VERSION = 2
+# 图像先验：整张图的观感是否落在「本任务的实拍样本」范围内。
+# 特征层的马氏距离挡不住「纯色背景的果实特写」这类图——实测芒果果实到葡萄叶片
+# 特征分布的距离只有 8.07，比真正的葡萄叶片（最高 15.73）还近。这类失败只能靠
+# 整图统计量兜底。每份档案存下拟合集的 1%/99% 分位，越界项数达到阈值才拒绝。
+IMAGE_STAT_KEYS = ("green", "white", "sat", "sat_hi", "uniq", "sharp", "hf", "diff")
+STAT_LO_Q = 0.01
+STAT_HI_Q = 0.99
+STAT_MAX_VIOLATIONS = 3   # ≥3 项越界才拒绝；1~2 项在正常样本里很常见
+
+PROFILE_VERSION = 3
 
 # 每个任务用在提示文案里的说法
 TASK_HINTS: Dict[str, Dict[str, Any]] = {
@@ -113,6 +122,8 @@ class OODProfile:
     ref_pmax: float             # 校准集中最高概率的 1% 分位
     n_samples: int = 0
     classes: List[str] = field(default_factory=list)
+    stat_lo: Optional[np.ndarray] = None   # 图像先验下界，顺序见 IMAGE_STAT_KEYS
+    stat_hi: Optional[np.ndarray] = None   # 图像先验上界
     version: int = PROFILE_VERSION
 
     @property
@@ -198,7 +209,9 @@ def fit_profile(task: str,
                 labels: Optional[Sequence[Any]] = None,
                 pca_dim: int = 48,
                 shrink: float = 0.1,
-                holdout_features: Optional[np.ndarray] = None) -> OODProfile:
+                holdout_features: Optional[np.ndarray] = None,
+                image_stats: Optional[np.ndarray] = None,
+                holdout_image_stats: Optional[np.ndarray] = None) -> OODProfile:
     """用同分布的样本（一般是测试集）拟合一份校准档案。
 
     features: (N, d) 倒数第二层特征
@@ -315,6 +328,20 @@ def fit_profile(task: str,
     placeholder.ref_maha = float(np.quantile(raw["mahalanobis"], 0.99))
     placeholder.ref_energy = float(np.quantile(raw["energy"], 0.99))
     placeholder.ref_pmax = float(np.quantile(raw["max_prob"], 0.01))
+
+    # 图像先验边界：拟合集 + 留出集一起定分位。
+    # 只看拟合集会把边界收得过窄（实测 leaf_disease 留出集误拒率会从 2.3% 涨到 13.8%）。
+    if image_stats is not None:
+        parts = [np.asarray(image_stats, dtype=np.float64)]
+        if holdout_image_stats is not None:
+            parts.append(np.asarray(holdout_image_stats, dtype=np.float64))
+        parts = [p for p in parts
+                 if p.ndim == 2 and p.shape[1] == len(IMAGE_STAT_KEYS) and len(p) >= MIN_SAMPLES]
+        if parts:
+            stacked = np.vstack(parts)
+            placeholder.stat_lo = np.quantile(stacked, STAT_LO_Q, axis=0)
+            placeholder.stat_hi = np.quantile(stacked, STAT_HI_Q, axis=0)
+
     return placeholder
 
 
@@ -339,18 +366,21 @@ def save_profile(profile: OODProfile, path: Optional[Path] = None) -> Path:
             "ref_pmax": profile.ref_pmax,
         },
     }
-    np.savez_compressed(
-        path,
-        mean=profile.mean,
-        std=profile.std,
-        components=profile.components,
-        class_means=profile.class_means,
-        precision=profile.precision,
-        score_mean=profile.score_mean,
-        score_std=profile.score_std,
-        weights=profile.weights,
-        meta=np.array(json.dumps(meta, ensure_ascii=False)),
-    )
+    payload = {
+        "mean": profile.mean,
+        "std": profile.std,
+        "components": profile.components,
+        "class_means": profile.class_means,
+        "precision": profile.precision,
+        "score_mean": profile.score_mean,
+        "score_std": profile.score_std,
+        "weights": profile.weights,
+        "meta": np.array(json.dumps(meta, ensure_ascii=False)),
+    }
+    if profile.stat_lo is not None and profile.stat_hi is not None:
+        payload["stat_lo"] = profile.stat_lo
+        payload["stat_hi"] = profile.stat_hi
+    np.savez_compressed(path, **payload)
     return path
 
 
@@ -389,6 +419,8 @@ def load_profile(task: str, path: Optional[Path] = None) -> Optional[OODProfile]
                 ref_pmax=float(thresholds.get("ref_pmax", float("nan"))),
                 n_samples=int(meta.get("n_samples", 0)),
                 classes=list(meta.get("classes") or []),
+                stat_lo=data["stat_lo"] if "stat_lo" in data else None,
+                stat_hi=data["stat_hi"] if "stat_hi" in data else None,
                 version=version,
             )
     except Exception as exc:  # noqa: BLE001 - 校准文件坏了就退回保守模式
@@ -446,6 +478,53 @@ def check_image_quality(image_rgb: Optional[np.ndarray]) -> List[Dict[str, str]]
     return issues
 
 
+def _image_stats(image_rgb: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    """整图统计量，顺序与 IMAGE_STAT_KEYS 一致；算不出来返回 None。
+
+    green   绿色像素占比          white   近白背景占比
+    sat     平均饱和度            sat_hi  高饱和像素占比
+    uniq    量化后的颜色数        sharp   清晰度（拉普拉斯方差）
+    hf      高频能量占比          diff    相邻像素平均差（照片有噪声，纯色块没有）
+    """
+    if image_rgb is None or cv2 is None:
+        return None
+    rgb = np.asarray(image_rgb)
+    if rgb.ndim != 3 or rgb.shape[0] < 8 or rgb.shape[1] < 8:
+        return None
+
+    rgb = rgb[:, :, :3].astype(np.uint8)
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    hue = hsv[..., 0].astype(np.float32)
+    sat = hsv[..., 1].astype(np.float32)
+    val = hsv[..., 2].astype(np.float32)
+
+    small = cv2.resize(rgb, (256, 256), interpolation=cv2.INTER_AREA)
+    quant = small.astype(np.int32) // 16
+    uniq = len(np.unique(quant[..., 0] * 256 + quant[..., 1] * 16 + quant[..., 2]))
+
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+    spectrum = np.abs(np.fft.fftshift(np.fft.fft2(gray)))
+    cy, cx = np.array(spectrum.shape) // 2
+    yy, xx = np.ogrid[: spectrum.shape[0], : spectrum.shape[1]]
+    radius = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+    hf = float(spectrum[radius > 0.35 * min(spectrum.shape)].sum() / (spectrum.sum() + 1e-9))
+
+    diff = float(np.abs(np.diff(gray.astype(np.float32), axis=1)).mean())
+
+    return np.array([
+        float(((hue > 35) & (hue < 95) & (sat > 60) & (val > 40)).mean()),
+        float(((sat < 40) & (val > 200)).mean()),
+        float(sat.mean()),
+        float((sat > 180).mean()),
+        float(uniq),
+        sharp,
+        hf,
+        diff,
+    ], dtype=np.float64)
+
+
 # ---------------------------------------------------------------------------
 # 判定
 # ---------------------------------------------------------------------------
@@ -495,7 +574,8 @@ class OODGuard:
                  features: Optional[np.ndarray],
                  logits: np.ndarray,
                  probs: np.ndarray,
-                 image_rgb: Optional[np.ndarray] = None) -> Dict[str, Any]:
+                 image_rgb: Optional[np.ndarray] = None,
+                 image_stats: Optional[np.ndarray] = None) -> Dict[str, Any]:
         """返回判定结果字典，调用方据此决定是否给出预测。"""
         logits = np.asarray(logits, dtype=np.float64).reshape(1, -1)
         probs = np.asarray(probs, dtype=np.float64).reshape(1, -1)
@@ -540,6 +620,32 @@ class OODGuard:
                 "quality": quality,
                 "calibrated": self.profile is not None,
             }
+
+        # ---- 图像先验层：整图观感是否落在「本任务的实拍样本」范围内
+        # 这一层专治特征距离挡不住的图：纯色背景的果实特写、插画、截图等。
+        # 实测芒果果实到葡萄叶片特征分布只有 8.07（真葡萄叶片最高 15.73），
+        # 光靠马氏距离必然放过；但它在颜色丰富度、清晰度、噪声三项上都越界。
+        prior_stats = image_stats if image_stats is not None else _image_stats(image_rgb)
+        profile_bounds = self.profile.stat_lo if self.profile is not None else None
+        if (prior_stats is not None and profile_bounds is not None
+                and self.profile.stat_hi is not None
+                and len(prior_stats) == len(profile_bounds)):
+            lo = profile_bounds
+            hi = self.profile.stat_hi
+            violations = [IMAGE_STAT_KEYS[i] for i in range(len(lo))
+                          if prior_stats[i] < lo[i] or prior_stats[i] > hi[i]]
+            if len(violations) >= STAT_MAX_VIOLATIONS:
+                return {
+                    "status": STATUS_REJECTED,
+                    "score": None,
+                    "scores": score,
+                    "reasons": [f"这张图片的整体观感与模型见过的{subject}样本差别较大"],
+                    "message": f"这张图片不是可识别的{subject}样本，系统没有输出预测结果。",
+                    "hints": self._hints(),
+                    "quality": quality,
+                    "calibrated": True,
+                    "prior_violations": violations,
+                }
 
         # ---- 没有校准档案（或模型拿不到倒数第二层特征）：只看置信度与熵
         if self.profile is None or features_arr is None:
@@ -670,6 +776,16 @@ def available_profiles() -> Dict[str, Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # 响应辅助
 # ---------------------------------------------------------------------------
+
+def image_stats_from_path(path) -> Optional[np.ndarray]:
+    """校准脚本用：从文件算整图统计量。"""
+    if cv2 is None:
+        return None
+    bgr = cv2.imread(str(path))
+    if bgr is None:
+        return None
+    return _image_stats(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
 
 def rejection_payload(ood: Dict[str, Any],
                       model: Optional[Dict[str, Any]] = None,
